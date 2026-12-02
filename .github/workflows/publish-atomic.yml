@@ -1,0 +1,60 @@
+name: Publish Atomic test image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/publish-atomic.yml'
+permissions:
+  contents: read
+concurrency:
+  group: publish-atomic
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Resolve upstream image and smoke test
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=joepmeneer/atomic-server:develop
+          digest=$(docker buildx imagetools inspect "$upstream" --format '{{json .Manifest}}' | jq -er '.digest')
+          source="joepmeneer/atomic-server@$digest"
+          echo "source=$source" >> "$GITHUB_OUTPUT"
+          echo "tag=upstream-${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          docker pull --platform linux/amd64 "$source"
+          docker run -d --name atomic-smoke --platform linux/amd64 \
+            -p 127.0.0.1:9883:9883 \
+            -e ATOMIC_PORT=9883 -e ATOMIC_DOMAIN=localhost \
+            -e ATOMIC_INITIALIZE=true \
+            -e ATOMIC_DATA_DIR=/atomic-storage/data \
+            -e ATOMIC_CONFIG_DIR=/atomic-storage/config \
+            -e ATOMIC_CACHE_DIR=/atomic-storage/cache \
+            "$source"
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://localhost:9883/ -o /tmp/atomic-home; then
+              echo "Atomic host responds"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Remove smoke-test container
+        if: always()
+        run: docker rm -fv atomic-smoke || true
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Publish tested upstream manifest
+        env:
+          SOURCE: ${{ steps.image.outputs.source }}
+          TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          docker buildx imagetools create --tag "pondersource/test-atomic:$TAG" "$SOURCE"
+          docker buildx imagetools inspect "pondersource/test-atomic:$TAG"
+          echo "Published pondersource/test-atomic:$TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "Upstream: $SOURCE" >> "$GITHUB_STEP_SUMMARY"
