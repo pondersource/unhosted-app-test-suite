@@ -33,3 +33,23 @@ jobs:
       - run: bash scripts/start-atomic.sh
       - if: always()
         run: docker logs atomic-host || true
+
+  nextgraph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned ELFA broker
+        run: docker build -t test-nextgraph images/nextgraph
+      - name: Check executable
+        run: docker run --rm test-nextgraph --help
+      - name: Start loopback broker and check TCP readiness
+        run: |
+          docker run -d --name ngd --network host test-nextgraph --base /home/broker/state --local 14400 --no-ipv6 --registration-open --save-key --save-config
+          for i in {1..60}; do
+            if (echo >/dev/tcp/127.0.0.1/14400) 2>/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker rm -fv ngd || true
