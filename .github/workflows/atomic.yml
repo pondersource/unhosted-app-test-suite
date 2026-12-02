@@ -16,7 +16,7 @@ permissions:
 jobs:
   atomic:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -36,37 +36,56 @@ jobs:
         with:
           package_json_file: atomic-host/browser/package.json
           run_install: false
-      - name: Install host build prerequisites
-        working-directory: atomic-host
+      - name: Start pinned Atomic Server
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev clang libclang-dev cmake protobuf-compiler
-          rustup show
-          rustup target add wasm32-unknown-unknown
-          cargo install cargo-run-bin --locked
-      - name: Run real host acceptance
+          docker run -d --name atomic-host --platform linux/amd64 \
+            -p 127.0.0.1:9883:9883 \
+            -e ATOMIC_PORT=9883 -e ATOMIC_DOMAIN=localhost \
+            -e ATOMIC_INITIALIZE=true \
+            -e ATOMIC_DATA_DIR=/atomic-storage/data \
+            -e ATOMIC_CONFIG_DIR=/atomic-storage/config \
+            -e ATOMIC_CACHE_DIR=/atomic-storage/cache \
+            joepmeneer/atomic-server@sha256:a1007951b336700dfb79c65d03bf1b45449e1d4d4e3d3fbe94e6a75304717352
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://localhost:9883/ -o /dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Install browser test dependencies
         working-directory: atomic-host/browser
+        env:
+          HUSKY: '0'
+        run: |
+          pnpm install --frozen-lockfile
+          cd e2e
+          pnpm exec playwright install --with-deps chromium
+      - name: Run real host acceptance
+        working-directory: atomic-host/browser/e2e
         env:
           INSPEKTOR_BUNDLE: ${{ github.workspace }}/candidate/${{ inputs.bundle }}
           APP_BUNDLE: ${{ github.workspace }}/candidate/${{ inputs.bundle }}
           APP_SPEC: ${{ inputs.spec }}
-          HUSKY: '0'
-          CARGO_BUILD_JOBS: '2'
+          SERVER_URL: http://localhost:9883
+          FRONTEND_URL: http://localhost:9883
+          PLAYWRIGHT_WORKERS: '1'
+          PLAYWRIGHT_RETRIES: '0'
         run: |
           test -s "$APP_BUNDLE"
-          cp "$GITHUB_WORKSPACE/$APP_SPEC" e2e/tests/external-app.spec.ts
-          pnpm test-e2e:local external-app.spec.ts --workers=1 --retries=0
-      - name: Print host build failure
-        if: failure()
-        run: find atomic-host/.e2e-runs -name build-server.log -exec tail -n 150 {} \; || true
+          cp "$GITHUB_WORKSPACE/$APP_SPEC" tests/external-app.spec.ts
+          pnpm exec playwright test external-app.spec.ts --project=chromium --workers=1 --retries=0 --trace=retain-on-failure --reporter=line,html
+      - name: Collect host logs and clean up
+        if: always()
+        run: |
+          mkdir -p atomic-host/diagnostics
+          docker logs atomic-host > atomic-host/diagnostics/server.log 2>&1 || true
+          docker rm -fv atomic-host || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: atomic-real-host-diagnostics
           include-hidden-files: true
           path: |
-            atomic-host/.e2e-runs/**/report.json
-            atomic-host/.e2e-runs/**/run.json
-            atomic-host/.e2e-runs/**/results/
-            atomic-host/.e2e-runs/**/*.log
+            atomic-host/diagnostics/
+            atomic-host/browser/e2e/playwright-report/
+            atomic-host/browser/e2e/test-results/
           if-no-files-found: warn
