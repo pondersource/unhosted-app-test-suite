@@ -1,0 +1,55 @@
+name: Backend image smoke tests
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  remotestorage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t test-remotestorage images/remotestorage
+      - run: |
+          docker run -d --name rs -p 127.0.0.1:8000:8000 test-remotestorage
+          for i in {1..60}; do
+            if curl -fsS 'http://localhost:8000/.well-known/webfinger?resource=acct:alice@localhost:8000' >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker logs rs || true
+  nextcloud:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/start-nextcloud.sh
+      - if: always()
+        run: docker logs nextcloud || true
+  atomic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/start-atomic.sh
+      - if: always()
+        run: docker logs atomic-host || true
+
+  nextgraph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build pinned ELFA broker
+        run: docker build -t test-nextgraph images/nextgraph
+      - name: Check executable
+        run: docker run --rm test-nextgraph --help
+      - name: Start loopback broker and check TCP readiness
+        run: |
+          docker run -d --name ngd --network host test-nextgraph --base /home/broker/state --local 14400 --no-ipv6 --registration-open --save-key --save-config
+          for i in {1..60}; do
+            if (echo >/dev/tcp/127.0.0.1/14400) 2>/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - if: always()
+        run: docker rm -fv ngd || true

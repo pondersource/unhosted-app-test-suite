@@ -1,0 +1,61 @@
+name: Standalone Atomic acceptance
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      spec:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  atomic-remote:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: candidate
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Start pinned Atomic Server
+        run: |
+          docker run -d --name atomic-host --platform linux/amd64 \
+            -p 127.0.0.1:9883:9883 \
+            -e ATOMIC_PORT=9883 -e ATOMIC_DOMAIN=localhost \
+            -e ATOMIC_INITIALIZE=true \
+            -e ATOMIC_DATA_DIR=/atomic-storage/data \
+            -e ATOMIC_CONFIG_DIR=/atomic-storage/config \
+            -e ATOMIC_CACHE_DIR=/atomic-storage/cache \
+            joepmeneer/atomic-server@sha256:a1007951b336700dfb79c65d03bf1b45449e1d4d4e3d3fbe94e6a75304717352
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://localhost:9883/ -o /dev/null; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - run: npm install --prefix runner --no-save @playwright/test@1.61.1
+      - run: runner/node_modules/.bin/playwright install --with-deps chromium
+      - name: Serve standalone app and run acceptance
+        env:
+          APP_SPEC: ${{ inputs.spec }}
+          ATOMIC_URL: http://localhost:9883
+          APP_URL: http://localhost:4173
+        run: |
+          python3 -m http.server 4173 --bind 127.0.0.1 --directory candidate > /tmp/app.log 2>&1 &
+          cp "$APP_SPEC" runner/app.spec.ts
+          cd runner
+          ./node_modules/.bin/playwright test app.spec.ts --workers=1 --retries=0 --trace=retain-on-failure
+      - if: always()
+        run: docker logs atomic-host > atomic-host.log 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atomic-remote-diagnostics
+          path: |
+            atomic-host.log
+            runner/test-results/
