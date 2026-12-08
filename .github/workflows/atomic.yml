@@ -57,6 +57,8 @@ jobs:
           HUSKY: '0'
         run: |
           pnpm install --frozen-lockfile
+          pnpm --filter @tomic/lib... run build
+          test -s lib/dist/index.cjs
           cd e2e
           pnpm exec playwright install --with-deps chromium
       - name: Run real host acceptance
