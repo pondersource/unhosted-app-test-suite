@@ -7,11 +7,29 @@ const { allow, signUp } = require('../kit/real.cjs');
 const kinds = {
   real: async ({ request }) => {
     const account = await signUp(request, 'http://localhost:8121');
-    return { attach: async () => {}, address: account.address, login: page => allow(page, account) };
+    return {
+      attach: async () => {}, address: account.address, login: page => allow(page, account),
+      /** Runs `mine` while the page has no network, and `theirs` before it is back. */
+      meanwhile: async (page, mine, theirs) => {
+        await page.context().setOffline(true);
+        await mine();
+        await theirs();
+        await page.context().setOffline(false);
+      },
+    };
   },
   stub: async () => {
     const storage = new FakeStorage();
-    return { attach: context => storage.attach(context), address: storage.userAddress, login: async () => {} };
+    return {
+      attach: context => storage.attach(context), address: storage.userAddress, login: async () => {},
+      meanwhile: async (page, mine, theirs) => {
+        storage.offline = true;
+        await mine();
+        await expect.poll(() => page.evaluate(() => events)).toContain('network-offline');
+        storage.offline = false;
+        await theirs();
+      },
+    };
   },
 };
 
@@ -115,6 +133,32 @@ for (const [kind, prepare] of Object.entries(kinds)) {
       // The real one looks again at its next poll.
       await expect.poll(() => page.evaluate(() => rs.notes.client.getObject('first').then(note => note.title)),
         { timeout: 20_000 }).toBe('Two');
+    });
+
+    test('the version in the storage wins a conflict, and the device that lost is told', async ({ account, open, connect }) => {
+      const save = (page, title) => page.evaluate(title => rs.notes.client.storeObject('note', 'first', { title }), title);
+      const title = page => page.evaluate(() => rs.notes.client.getObject('first').then(note => note?.title));
+      const conflicts = page => page.evaluate(() => changes.filter(change => change.origin === 'conflict')
+        .map(change => [change.relativePath, change.oldValue.title, change.newValue.title]));
+      const page = await open();
+      await connect(page);
+      await save(page, 'One');
+      const other = await open();
+      await connect(other);
+      await expect.poll(() => title(other), { timeout: 20_000 }).toBe('One');
+
+      await account.meanwhile(page, () => save(page, 'Mine'), async () => {
+        await save(other, 'Theirs');
+        await other.evaluate(() => rs.startSync());
+      });
+      await expect.poll(() => conflicts(page), { timeout: 20_000 }).toEqual([['first', 'Mine', 'Theirs']]);
+      expect(await title(page)).toBe('Theirs');
+      expect(await page.evaluate(() => rs.notes.client.getListing(''))).toEqual({ first: true });
+      expect(await conflicts(other), 'the device that won is not told').toEqual([]);
+
+      await save(page, 'Again');
+      await page.evaluate(() => rs.startSync());
+      await expect.poll(() => title(other), { timeout: 20_000 }).toBe('Again');
     });
 
     test('stays connected after a reload, and forgets the documents when disconnected', async ({ open, connect }) => {
