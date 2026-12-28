@@ -135,31 +135,35 @@ for (const [kind, prepare] of Object.entries(kinds)) {
         { timeout: 20_000 }).toBe('Two');
     });
 
-    test('the version in the storage wins a conflict, and the device that lost is told', async ({ account, open, connect }) => {
-      const save = (page, title) => page.evaluate(title => rs.notes.client.storeObject('note', 'first', { title }), title);
-      const title = page => page.evaluate(() => rs.notes.client.getObject('first').then(note => note?.title));
-      const conflicts = page => page.evaluate(() => changes.filter(change => change.origin === 'conflict')
-        .map(change => [change.relativePath, change.oldValue.title, change.newValue.title]));
-      const page = await open();
-      await connect(page);
-      await save(page, 'One');
-      const other = await open();
-      await connect(other);
-      await expect.poll(() => title(other), { timeout: 20_000 }).toBe('One');
+    for (const [what, act, stored] of [
+      ['changed', client => client.storeObject('note', 'first', { title: 'Theirs' }), 'Theirs'],
+      ['deleted', client => client.remove('first'), undefined],
+    ]) {
+      test(`the storage wins when a document was changed here and ${what} there, and only the device that lost is told`, async ({ account, open, connect }) => {
+        const save = (page, title) => page.evaluate(title => rs.notes.client.storeObject('note', 'first', { title }), title);
+        const title = page => page.evaluate(() => rs.notes.client.getObject('first').then(note => note?.title));
+        const conflicts = page => page.evaluate(() => changes.filter(change => change.origin === 'conflict')
+          .map(({ relativePath, oldValue, newValue, lastCommonValue }) => [relativePath, oldValue?.title, newValue?.title, lastCommonValue?.title]));
+        const page = await open();
+        await connect(page);
+        await save(page, 'One');
+        const other = await open();
+        await connect(other);
+        await expect.poll(() => title(other), { timeout: 20_000 }).toBe('One');
 
-      await account.meanwhile(page, () => save(page, 'Mine'), async () => {
-        await save(other, 'Theirs');
-        await other.evaluate(() => rs.startSync());
+        await account.meanwhile(page, () => save(page, 'Mine'), async () => {
+          await other.evaluate(`(${act})(rs.notes.client).then(() => rs.startSync())`);
+        });
+        await expect.poll(() => conflicts(page), { timeout: 20_000 }).toEqual([['first', 'Mine', stored, 'One']]);
+        expect(await title(page)).toBe(stored);
+        expect(await page.evaluate(() => rs.notes.client.getListing(''))).toEqual(stored ? { first: true } : {});
+        expect(await conflicts(other), 'the device that won is not told').toEqual([]);
+
+        await save(page, 'Again');
+        await page.evaluate(() => rs.startSync());
+        await expect.poll(() => title(other), { timeout: 20_000 }).toBe('Again');
       });
-      await expect.poll(() => conflicts(page), { timeout: 20_000 }).toEqual([['first', 'Mine', 'Theirs']]);
-      expect(await title(page)).toBe('Theirs');
-      expect(await page.evaluate(() => rs.notes.client.getListing(''))).toEqual({ first: true });
-      expect(await conflicts(other), 'the device that won is not told').toEqual([]);
-
-      await save(page, 'Again');
-      await page.evaluate(() => rs.startSync());
-      await expect.poll(() => title(other), { timeout: 20_000 }).toBe('Again');
-    });
+    }
 
     test('stays connected after a reload, and forgets the documents when disconnected', async ({ open, connect }) => {
       const page = await open();
