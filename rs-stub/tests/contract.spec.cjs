@@ -1,0 +1,135 @@
+// Runs the same steps on the real rs.js and on the stand-in, and expects the same answers.
+const { test: base, expect } = require('@playwright/test');
+const { FakeStorage } = require('../kit/playwright.cjs');
+const { allow, signUp } = require('../kit/real.cjs');
+
+/** How to open the page and connect, for each of the two. */
+const kinds = {
+  real: async ({ request }) => {
+    const account = await signUp(request, 'http://localhost:8121');
+    return { attach: async () => {}, address: account.address, login: page => allow(page, account) };
+  },
+  stub: async () => {
+    const storage = new FakeStorage();
+    return { attach: context => storage.attach(context), address: storage.userAddress, login: async () => {} };
+  },
+};
+
+for (const [kind, prepare] of Object.entries(kinds)) {
+  const test = base.extend({
+    account: async ({ request }, use) => use(await prepare({ request })),
+    open: async ({ browser, account, baseURL }, use) => {
+      const contexts = [];
+      await use(async () => {
+        const context = await browser.newContext({ baseURL });
+        contexts.push(context);
+        await account.attach(context);
+        const page = await context.newPage();
+        await page.goto(`/${kind}/`);
+        return page;
+      });
+      await Promise.all(contexts.map(context => context.close()));
+    },
+    connect: async ({ account }, use) => use(async page => {
+      await page.locator('.rs-box-initial').click();
+      await page.locator('button.rs-choose-rs').click();
+      await page.locator('input[name=rs-user-address]').fill(account.address);
+      await page.locator('button.rs-connect').click();
+      await account.login(page);
+      await expect(page.locator('.rs-widget')).toHaveClass(/rs-state-connected/);
+      await expect(page.locator('.rs-user')).toHaveText(account.address);
+    }),
+  });
+
+  test.describe(kind, () => {
+    test('stores, lists and removes documents without a connection', async ({ open }) => {
+      const page = await open();
+      const result = await page.evaluate(async () => {
+        const { client } = rs.notes;
+        const attempt = async work => { try { return await work(); } catch (error) { return 'failed: ' + (error.error ? error.error.message : error.name || error); } };
+        const stored = await client.storeObject('note', 'first', { title: 'One', tags: ['a'] });
+        await client.storeFile('text/plain', 'folder/deep/file.txt', 'Some text');
+        await client.storeFile('image/png', 'picture', new Uint8Array([1, 2, 255]).buffer);
+        const picture = await client.getFile('picture');
+        return {
+          stored: stored === undefined,
+          object: await client.getObject('first'),
+          missingObject: await client.getObject('missing'),
+          file: await client.getFile('folder/deep/file.txt'),
+          missingFile: await client.getFile('missing'),
+          picture: [picture.contentType, ...new Uint8Array(picture.data)],
+          listing: await client.getListing(''),
+          missingListing: await client.getListing('nowhere/'),
+          all: await client.getAll('folder/deep/'),
+          url: await client.getItemURL('first'),
+          invalid: await attempt(() => client.storeObject('note', 'bad', { tags: [] })),
+          unknown: await attempt(() => client.storeObject('other', 'bad', { title: 'x' })),
+          folder: await attempt(() => client.getObject('folder/')),
+          afterRemove: await client.remove('first').then(() => client.getListing('')),
+        };
+      });
+      expect(result).toEqual({
+        stored: true,
+        object: { '@context': 'http://remotestorage.io/spec/modules/notes/note', title: 'One', tags: ['a'] },
+        missingObject: undefined,
+        file: { contentType: 'text/plain', data: 'Some text' },
+        missingFile: {},
+        picture: ['image/png', 1, 2, 255],
+        listing: { first: true, 'folder/': true, picture: true },
+        missingListing: {},
+        all: { 'file.txt': true },
+        url: undefined,
+        invalid: 'failed: Missing required property: title',
+        unknown: 'failed: SchemaNotFound',
+        folder: 'failed: Not a document: folder/',
+        afterRemove: { 'folder/': true, picture: true },
+      });
+      expect(await page.evaluate(() => events)).toEqual(['not-connected']);
+    });
+
+    test('keeps documents and reports them after a reload', async ({ open }) => {
+      const page = await open();
+      await page.evaluate(() => rs.notes.client.storeObject('note', 'first', { title: 'One' }));
+      expect(await page.evaluate(() => changes), 'own changes are not reported').toEqual([]);
+      await page.reload();
+      await expect.poll(() => page.evaluate(() => changes)).toEqual([{
+        origin: 'local', relativePath: 'first', newContentType: 'application/json; charset=UTF-8',
+        newValue: { '@context': 'http://remotestorage.io/spec/modules/notes/note', title: 'One' },
+      }]);
+    });
+
+    test('connects, sends what was saved before, and brings it to another device', async ({ open, connect }) => {
+      const page = await open();
+      await page.evaluate(() => rs.notes.client.storeObject('note', 'first', { title: 'One' }));
+      await connect(page);
+      expect(await page.evaluate(() => events)).toContain('connected');
+
+      const other = await open();
+      await connect(other);
+      await expect.poll(() => other.evaluate(() => changes.filter(change => change.newValue)
+        .map(({ origin, relativePath, newValue }) => [origin, relativePath, newValue.title]))).toEqual([['remote', 'first', 'One']]);
+
+      await other.evaluate(() => rs.notes.client.storeObject('note', 'first', { title: 'Two' }).then(() => rs.startSync()));
+      // The real one looks again at its next poll.
+      await expect.poll(() => page.evaluate(() => rs.notes.client.getObject('first').then(note => note.title)),
+        { timeout: 20_000 }).toBe('Two');
+    });
+
+    test('stays connected after a reload, and forgets the documents when disconnected', async ({ open, connect }) => {
+      const page = await open();
+      await connect(page);
+      await page.evaluate(() => rs.notes.client.storeObject('note', 'first', { title: 'One' }));
+      await page.reload();
+      await expect(page.locator('.rs-widget')).toHaveClass(/rs-state-connected/);
+      await page.evaluate(() => rs.disconnect());
+      await expect(page.locator('.rs-widget')).toHaveClass(/rs-state-initial/);
+      await expect.poll(() => page.evaluate(() => rs.notes.client.getListing(''))).toEqual({});
+    });
+
+    test('reports an address that cannot be used', async ({ open }) => {
+      const page = await open();
+      await page.evaluate(() => rs.connect('nonsense'));
+      await expect.poll(() => page.evaluate(() => events)).toContain('error DiscoveryError');
+    });
+  });
+}
