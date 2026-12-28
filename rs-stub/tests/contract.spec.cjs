@@ -107,6 +107,7 @@ for (const [kind, prepare] of Object.entries(kinds)) {
       const other = await open();
       await connect(other);
       expect((await other.evaluate(() => firstRead))?.title, 'the first read waits for the storage').toBe('One');
+      expect(await other.evaluate(() => firstLocalRead), 'a local read does not wait').toBeUndefined();
       await expect.poll(() => other.evaluate(() => changes.filter(change => change.newValue)
         .map(({ origin, relativePath, newValue }) => [origin, relativePath, newValue.title]))).toEqual([['remote', 'first', 'One']]);
 

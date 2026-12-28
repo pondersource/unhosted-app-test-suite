@@ -30,7 +30,10 @@ createServer(({ url }, response) => {
   }
   rs.access.claim('notes', 'rw');
   rs.caching.enable('/notes/');
-  rs.on('connected', () => { window.firstRead = rs.notes.client.getObject('first'); });
+  rs.on('connected', () => {
+    window.firstRead = rs.notes.client.getObject('first');
+    window.firstLocalRead = rs.notes.client.getObject('first', false);
+  });
   rs.setSyncInterval(2000);
   rs.setApiKeys({ dropbox: 'key' });
   rs.notes.client.on('change', ({ origin, relativePath, oldValue, newValue, newContentType }) => {
