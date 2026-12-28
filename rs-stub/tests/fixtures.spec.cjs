@@ -63,7 +63,21 @@ test('the version in the storage wins a conflict', async ({ page, storage }) => 
   await storage.notify();
   expect(await title(page)).toBe('Theirs');
   const conflict = await page.evaluate(() => changes.find(change => change.origin === 'conflict'));
-  expect([conflict.oldValue.title, conflict.newValue.title]).toEqual(['Mine', 'Theirs']);
+  expect([conflict.oldValue.title, conflict.newValue.title, conflict.lastCommonValue.title]).toEqual(['Mine', 'Theirs', 'One']);
+});
+
+test('a document that changes again while it is being saved ends up in the storage', async ({ page, storage }) => {
+  await page.goto('/stub/');
+  await page.evaluate(async () => {
+    for (const title of ['One', 'Two', 'Three']) {
+      await rs.notes.client.storeObject('note', 'first', { title });
+      const sync = rs.startSync();
+      await rs.notes.client.storeObject('note', 'first', { title: title + ' again' });
+      await sync;
+    }
+  });
+  await expect.poll(() => storage.json('/notes/first').title).toBe('Three again');
+  expect(await page.evaluate(() => changes)).toEqual([]);
 });
 
 test('serves public files, and only those', async ({ page, storage }) => {

@@ -366,7 +366,7 @@
 
     onChange(path, handler) { this._pathHandlers.push({ path, handler }); }
 
-    _change(path, origin, before, after, extra) {
+    _change(path, origin, before, after, common) {
       if (!this.config.changeEvents[origin]) return;
       const value = doc => {
         const body = decode(doc);
@@ -379,7 +379,9 @@
           path, origin, relativePath: path.slice(base.length),
           oldValue: before ? value(before) : undefined, oldContentType: before && before.type,
           newValue: after ? value(after) : undefined, newContentType: after && after.type,
-        }, extra));
+        }, common === undefined ? {} : {
+          lastCommonValue: common ? value(common) : undefined, lastCommonContentType: common ? common.type : undefined,
+        }));
       }
     }
 
@@ -427,7 +429,11 @@
     _save(path, doc) {
       const before = this._read(path);
       const pending = this._pending;
-      if (!(path in pending)) pending[path] = (before && before.revision) || null;
+      if (!(path in pending)) {
+        pending[path] = (before && before.revision) || null;
+        if (before) disk.set('common:' + path, JSON.stringify(before));
+        else disk.remove('common:' + path);
+      }
       this._pending = pending;
       this._write(path, doc);
       this._change(path, 'window', before, doc);
@@ -468,6 +474,10 @@
       // A document that was changed while the sync was on its way stays pending.
       const left = this._pending;
       changes.forEach(({ path, doc }) => { if (JSON.stringify(this._read(path)) === JSON.stringify(doc)) delete left[path]; });
+      // As in rs.js, the next push of a document that changed in the meantime builds on the version that was just saved.
+      changes.forEach(({ path }) => {
+        if (answer.documents && path in left && !answer.conflicts.includes(path)) left[path] = (answer.documents[path] && answer.documents[path].revision) || null;
+      });
       this._pending = left;
       if (answer.documents) this._pull(answer.documents, changes, answer.conflicts, left);
       this._fetched = true;
@@ -486,7 +496,7 @@
         if (before && after && before.revision === after.revision) return;
         if (!before && !after) return;
         this._write(path, after);
-        if (conflicts.includes(path)) this._change(path, 'conflict', sent[path], after);
+        if (conflicts.includes(path)) this._change(path, 'conflict', sent[path], after, JSON.parse(disk.get('common:' + path)));
         else if (!(path in sent)) this._change(path, 'remote', before, after);
       });
     }
@@ -530,6 +540,11 @@
       this._fetched = false;
       this.setBackend('remotestorage');
       this._emit('disconnected');
+      // rs.js then loads its features again.
+      setTimeout(() => {
+        this._emit('ready');
+        this._emit('not-connected');
+      }, 0);
     }
 
     /** Apps wrap this to add options to the login. The stub has no login. */

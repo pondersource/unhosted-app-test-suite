@@ -84,7 +84,7 @@ for (const [kind, prepare] of Object.entries(kinds)) {
         folder: 'failed: Not a document: folder/',
         afterRemove: { 'folder/': true, picture: true },
       });
-      expect(await page.evaluate(() => events)).toEqual(['not-connected']);
+      expect(await page.evaluate(() => events)).toEqual(['ready', 'not-connected']);
     });
 
     test('keeps documents and reports them after a reload', async ({ open }) => {
@@ -123,9 +123,13 @@ for (const [kind, prepare] of Object.entries(kinds)) {
       await page.evaluate(() => rs.notes.client.storeObject('note', 'first', { title: 'One' }));
       await page.reload();
       await expect(page.locator('.rs-widget')).toHaveClass(/rs-state-connected/);
-      await page.evaluate(() => rs.disconnect());
+      await page.evaluate(() => {
+        events.length = 0;
+        rs.disconnect();
+      });
       await expect(page.locator('.rs-widget')).toHaveClass(/rs-state-initial/);
       await expect.poll(() => page.evaluate(() => rs.notes.client.getListing(''))).toEqual({});
+      await expect.poll(() => page.evaluate(() => events)).toEqual(['disconnected', 'ready', 'not-connected']);
     });
 
     test('reports an address that cannot be used', async ({ open }) => {

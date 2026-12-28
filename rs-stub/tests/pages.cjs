@@ -25,7 +25,7 @@ createServer(({ url }, response) => {
   const rs = window.rs = new RemoteStorage({ modules: [notes] });
   window.events = [];
   window.changes = [];
-  for (const name of ['connected', 'not-connected', 'disconnected', 'error', 'network-offline', 'network-online']) {
+  for (const name of ['ready', 'connected', 'not-connected', 'disconnected', 'error', 'network-offline', 'network-online']) {
     rs.on(name, value => events.push(value && value.name ? name + ' ' + value.name : name));
   }
   rs.access.claim('notes', 'rw');
@@ -36,8 +36,8 @@ createServer(({ url }, response) => {
   });
   rs.setSyncInterval(2000);
   rs.setApiKeys({ dropbox: 'key' });
-  rs.notes.client.on('change', ({ origin, relativePath, oldValue, newValue, newContentType }) => {
-    changes.push({ origin, relativePath, oldValue, newValue, newContentType });
+  rs.notes.client.on('change', ({ origin, relativePath, oldValue, newValue, newContentType, lastCommonValue }) => {
+    changes.push({ origin, relativePath, oldValue, newValue, newContentType, lastCommonValue });
   });
   new Widget(rs, { leaveOpen: true }).attach();
 </script>`);
